@@ -16,8 +16,7 @@ pub mod bonding_curve {
         curve.total_supply = initial_supply;
         curve.reverse_balance = 0;
         curve.reverse_ratio = reverse_ratio;
-        // get bump from ctx.bumps
-        curve.bump = *ctx.bumps.get("bonding_curve").ok_or(ErrorCode::MissingBump)?;
+        curve.bump = ctx.bumps.bonding_curve;
         
         msg!("Initialized bonding curve with reserve ratio: {}", reverse_ratio);
 
@@ -26,14 +25,12 @@ pub mod bonding_curve {
 
     pub fn buy_tokens(ctx: Context<BuyTokens>, reverse_amount: u64) -> Result<()> {
         let curve = &mut ctx.accounts.bonding_curve;
+        let bonding_curve_info = curve.to_account_info();
 
-        // very simple price function for example: price = total_supply / 1000 + 1
         let current_price = curve.total_supply.checked_div(1000).unwrap_or(0).checked_add(1).ok_or(ErrorCode::Overflow)?;
         let token_to_mint = reverse_amount.checked_div(current_price).ok_or(ErrorCode::Overflow)?;
-        
         require!(token_to_mint > 0, BondingCurveError::InsufficientTokens);
 
-        // Transfer reserve (reverse) tokens from user to curve reserve account.
         let transfer_ctx = CpiContext::new(
             ctx.accounts.token_program.to_account_info(),
             Transfer {
@@ -44,7 +41,6 @@ pub mod bonding_curve {
         );
         token::transfer(transfer_ctx, reverse_amount)?;
 
-        // Mint tokens to the user's token account using PDA as mint authority.
         let seeds = &[b"bc", curve.authority.as_ref(), &[curve.bump]];
         let signer_seeds = &[&seeds[..]];
         let mint_ctx = CpiContext::new_with_signer(
@@ -52,7 +48,7 @@ pub mod bonding_curve {
             MintTo {
                 mint: ctx.accounts.token_mint.to_account_info(),
                 to: ctx.accounts.user_token_account.to_account_info(),
-                authority: ctx.accounts.bonding_curve.to_account_info(), // PDA must be mint authority
+                authority: bonding_curve_info, // PDA must be mint authority
             },
             signer_seeds,
         );
@@ -68,6 +64,7 @@ pub mod bonding_curve {
 
     pub fn sell_tokens(ctx: Context<SellTokens>, token_amount: u64) -> Result<()> {
         let curve = &mut ctx.accounts.bonding_curve;
+        let bonding_curve_info = curve.to_account_info();
 
         require!(token_amount <= curve.total_supply, BondingCurveError::InsufficientSupply);
 
@@ -76,7 +73,6 @@ pub mod bonding_curve {
 
         require!(reverse_to_return <= curve.reverse_balance, BondingCurveError::InsufficientReserve);
 
-        // Burn user's tokens (user must sign)
         let burn_ctx = CpiContext::new(
             ctx.accounts.token_program.to_account_info(),
             Burn {
@@ -87,7 +83,6 @@ pub mod bonding_curve {
         );
         token::burn(burn_ctx, token_amount)?;
 
-        // Transfer reserve tokens from curve PDA to user
         let seeds = &[b"bc", curve.authority.as_ref(), &[curve.bump]];
         let signer_seeds = &[&seeds[..]];
         let transfer_ctx = CpiContext::new_with_signer(
@@ -95,7 +90,7 @@ pub mod bonding_curve {
             Transfer {
                 from: ctx.accounts.curve_reserve_account.to_account_info(),
                 to: ctx.accounts.user_reverse_account.to_account_info(),
-                authority: ctx.accounts.bonding_curve.to_account_info(),
+                authority: bonding_curve_info,
             },
             signer_seeds,
         );
